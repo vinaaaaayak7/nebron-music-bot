@@ -1,0 +1,15 @@
+{
+  "name": "nebron-music-bot",
+  "version": "1.0.0",
+  "description": "Nebron Music Bot using nebron-bot-sdk, LiveKit, FFmpeg, and Zenuxs Music API",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.5.0",
+    "ffmpeg-static": "^5.2.0",
+    "nebron-bot-sdk": "^1.0.1"
+  }
+}

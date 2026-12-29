@@ -57,6 +57,20 @@ export class ZenuxsMusicClient {
     return Array.isArray(data?.songs) ? data.songs : [];
   }
 
+  async getRelated(youtubeId, { limit = 10, title = "", artist = "", exclude = [], excludeTitles = [] } = {}) {
+    const params = new URLSearchParams({
+      limit: String(Math.max(1, Math.min(20, limit))),
+    });
+    if (title) params.set("title", title);
+    if (artist) params.set("artist", artist);
+    const excludeList = Array.isArray(exclude) ? exclude.filter(Boolean) : [];
+    if (excludeList.length > 0) params.set("exclude", excludeList.join(","));
+    const excludedTitleList = Array.isArray(excludeTitles) ? excludeTitles.filter(Boolean).slice(-25) : [];
+    if (excludedTitleList.length > 0) params.set("excludeTitles", excludedTitleList.join("|"));
+    const data = await this.requestJson(`/songs/${encodeURIComponent(youtubeId)}/related?${params.toString()}`);
+    return Array.isArray(data?.songs) ? data.songs : [];
+  }
+
   async getSong(youtubeId) {
     return this.requestJson(`/songs/${encodeURIComponent(youtubeId)}`);
   }

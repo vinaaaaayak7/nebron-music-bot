@@ -185,6 +185,21 @@ agent.onReady((ready) => {
     reconnectTimer = null;
   }
   console.log(`Connected as ${ready.bot.name} (${ready.bot.id})`);
+  const initialVoiceStates = Array.isArray(ready.voiceStates)
+    ? ready.voiceStates
+    : Array.isArray(ready.voice_states)
+      ? ready.voice_states
+      : [];
+  let seededVoiceCount = 0;
+  for (const vs of initialVoiceStates) {
+    if (vs?.userId && vs?.channelId && !String(vs.userId).startsWith("bot:")) {
+      userVoiceChannels.set(vs.userId, vs.channelId);
+      seededVoiceCount += 1;
+    }
+  }
+  if (seededVoiceCount > 0) {
+    console.log(`[VoiceState] Seeded ${seededVoiceCount} active voice user(s) on READY.`);
+  }
   console.log(`Prefix: "${PREFIX}" | Slash: "/" | Spaces: ${ready.spaces?.length ?? 0}`, ready.spaces);
   agent.setPresence({
     status: 'online',
@@ -227,6 +242,34 @@ async function resolveVoiceChannel(ctx, explicitChannelId) {
   if (existingPlayer?.connection?.connected) return existingPlayer.voiceChannelId;
   if (ctx.userId && userVoiceChannels.has(ctx.userId)) {
     return userVoiceChannels.get(ctx.userId);
+  }
+  if (ctx.userId && ctx.spaceId) {
+    try {
+      const res = await fetch(
+        `${NEBRON_BASE_URL.replace(/\/+$/, "")}/spaces/${encodeURIComponent(ctx.spaceId)}/voice-states`,
+        {
+          headers: {
+            Authorization: `Bot ${BOT_TOKEN}`,
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(4000),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        const states = Array.isArray(data?.voiceStates) ? data.voiceStates : [];
+        for (const vs of states) {
+          if (vs?.userId && vs?.channelId && !String(vs.userId).startsWith("bot:")) {
+            userVoiceChannels.set(vs.userId, vs.channelId);
+          }
+        }
+        if (userVoiceChannels.has(ctx.userId)) {
+          return userVoiceChannels.get(ctx.userId);
+        }
+      }
+    } catch (err) {
+      console.warn("[VoiceState] REST fallback lookup failed:", err?.message ?? err);
+    }
   }
   return null;
 }

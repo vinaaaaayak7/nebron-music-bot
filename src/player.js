@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import ffmpegPath from 'ffmpeg-static';
+import { existsSync } from 'node:fs';
+import ffmpegStaticPath from 'ffmpeg-static';
+
+const ffmpegPath = process.env.FFMPEG_PATH?.trim() || (existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : ffmpegStaticPath);
 import { CardBuilder } from 'nebron-bot-sdk';
 import { formatDuration } from './zenuxsMusic.js';
 
@@ -47,6 +50,7 @@ export class MusicPlayer {
     this.autoplay = false;
     this.lastTrack = null;
     this.playedIds = new Set();
+    this.playedTitles = [];
 
     this.ffmpeg = null;
     this.playing = false;
@@ -169,25 +173,67 @@ export class MusicPlayer {
     return this.autoplay;
   }
 
-  rememberPlayed(youtubeId) {
-    if (!youtubeId) return;
-    this.playedIds.add(youtubeId);
-    if (this.playedIds.size > 50) {
-      const oldest = this.playedIds.values().next().value;
-      this.playedIds.delete(oldest);
+  rememberPlayed(youtubeId, title = "") {
+    if (youtubeId) {
+      this.playedIds.add(youtubeId);
+      if (this.playedIds.size > 50) {
+        const oldest = this.playedIds.values().next().value;
+        this.playedIds.delete(oldest);
+      }
+    }
+    if (title) {
+      const clean = String(title).replace(/\([^)]*\)|\[[^\]]*\]/g, " ").split("|")[0].trim();
+      if (clean && !this.playedTitles.includes(clean)) {
+        this.playedTitles.push(clean);
+        if (this.playedTitles.length > 30) this.playedTitles.shift();
+      }
     }
   }
 
   async findRelatedTrack(seedTrack) {
     if (!seedTrack) return null;
-    const artist = (seedTrack.artist ?? '').replace(/[-–|].*$/, '').trim();
-    const cleanTitle = (seedTrack.title ?? '')
-      .replace(/\(.*?\)|\[.*?\]/g, '')
-      .replace(/official|video|lyrics|audio|mv|hd|4k/gi, '')
+
+    // Primary: Zenuxs Music Developer Portal /songs/:youtubeId/related API
+    if (seedTrack.youtubeId && typeof this.musicClient.getRelated === "function") {
+      try {
+        const exclude = Array.from(this.playedIds);
+        if (!exclude.includes(seedTrack.youtubeId)) exclude.push(seedTrack.youtubeId);
+        const related = await this.musicClient.getRelated(seedTrack.youtubeId, {
+          limit: 10,
+          title: seedTrack.title || "",
+          artist: seedTrack.artist || "",
+          exclude,
+          excludeTitles: this.playedTitles,
+        });
+        const fresh = related.filter(
+          (s) => s?.youtubeId && !this.playedIds.has(s.youtubeId) && s.youtubeId !== seedTrack.youtubeId
+        );
+        if (fresh.length > 0) {
+          const pick = fresh[0];
+          return {
+            youtubeId: pick.youtubeId,
+            title: pick.title,
+            artist: pick.artist || "Unknown Artist",
+            duration: pick.duration || 0,
+            thumbnail: pick.thumbnail || null,
+            requestedBy: "autoplay",
+            isAutoplay: true,
+          };
+        }
+      } catch (err) {
+        console.warn("[Autoplay] /related API failed, falling back to search:", err?.message ?? err);
+      }
+    }
+
+    // Fallback: keyword search if /related returned no fresh songs or errored
+    const artist = (seedTrack.artist ?? "").replace(/[-–|].*$/, "").trim();
+    const cleanTitle = (seedTrack.title ?? "")
+      .replace(/\(.*?\)|\[.*?\]/g, "")
+      .replace(/official|video|lyrics|audio|mv|hd|4k/gi, "")
       .trim();
 
     const queries = [];
-    if (artist && artist.toLowerCase() !== 'unknown artist') {
+    if (artist && artist.toLowerCase() !== "unknown artist") {
       queries.push(`${artist} similar songs`);
       queries.push(`${artist} best songs`);
     }
@@ -195,7 +241,7 @@ export class MusicPlayer {
       queries.push(`${cleanTitle} mix`);
     }
     if (queries.length === 0) {
-      queries.push('trending songs');
+      queries.push("trending songs");
     }
 
     for (const q of queries) {
@@ -210,10 +256,10 @@ export class MusicPlayer {
           return {
             youtubeId: pick.youtubeId,
             title: pick.title,
-            artist: pick.artist || 'Unknown Artist',
+            artist: pick.artist || "Unknown Artist",
             duration: pick.duration || 0,
             thumbnail: pick.thumbnail || null,
-            requestedBy: 'autoplay',
+            requestedBy: "autoplay",
             isAutoplay: true,
           };
         }
@@ -327,7 +373,7 @@ export class MusicPlayer {
         const track = this.queue.shift();
         this.current = track;
         this.lastTrack = track;
-        this.rememberPlayed(track.youtubeId);
+        this.rememberPlayed(track.youtubeId, track.title);
         this.skipRequested = false;
         this.paused = false;
 
@@ -402,8 +448,8 @@ export class MusicPlayer {
     });
 
     const exitPromise = new Promise((resolve) => {
-      proc.once('close', (code) => resolve(code));
-      proc.once('error', () => resolve(-1));
+      proc.once('close', (code, signal) => resolve({ code, signal }));
+      proc.once('error', (err) => resolve({ code: -1, signal: null, err }));
     });
 
     let remainder = Buffer.alloc(0);
@@ -512,15 +558,15 @@ export class MusicPlayer {
       }
     } finally {
       this.killFfmpeg();
-      const code = await exitPromise;
+      const { code, signal, err } = await exitPromise;
       if (
-        code &&
-        code !== 0 &&
+        (signal || (code && code !== 0)) &&
         !this.stopped &&
         !this.skipRequested &&
         this.playEpoch === epoch
       ) {
-        throw new Error(`FFmpeg exited with code ${code}: ${stderrTail.trim() || 'stream error'}`);
+        const reason = signal ? `signal ${signal}` : (err?.message || `code ${code}`);
+        throw new Error(`FFmpeg exited with ${reason}: ${stderrTail.trim() || 'stream error'}`);
       }
     }
   }
